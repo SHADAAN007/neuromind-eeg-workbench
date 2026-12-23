@@ -2,7 +2,8 @@ import * as ort from 'onnxruntime-web';
 import { N_CH, N_FEAT, N_SAMPLES, normalizeSignalForOnnx } from './eegDsp';
 
 // Point ONNX Runtime Web to self-hosted WASM assets in public/ort/
-ort.env.wasm.wasmPaths = '/ort/';
+const BASE = import.meta.env.BASE_URL;
+ort.env.wasm.wasmPaths = `${BASE}ort/`;
 ort.env.wasm.numThreads = 1;
 
 export interface ModelConfig {
@@ -76,7 +77,7 @@ class OnnxEngine {
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
-      const cfgResp = await fetch('/data/model_config.json');
+      const cfgResp = await fetch(`${BASE}data/model_config.json`);
       if (!cfgResp.ok) throw new Error('Failed to load model_config.json');
       const cfg: ModelConfig = await cfgResp.json();
       this.config = cfg;
@@ -87,10 +88,10 @@ class OnnxEngine {
       };
 
       // Initialize sequentially for single-threaded WASM backend safety
-      this.sess4 = await ort.InferenceSession.create('/models/neuromind_4class.onnx', opts);
-      this.sessState = await ort.InferenceSession.create('/models/neuromind_state.onnx', opts);
-      this.sessTrait = await ort.InferenceSession.create('/models/neuromind_trait.onnx', opts);
-      this.sessSpectral = await ort.InferenceSession.create('/models/spectral_4class.onnx', opts);
+      this.sess4 = await ort.InferenceSession.create(`${BASE}models/neuromind_4class.onnx`, opts);
+      this.sessState = await ort.InferenceSession.create(`${BASE}models/neuromind_state.onnx`, opts);
+      this.sessTrait = await ort.InferenceSession.create(`${BASE}models/neuromind_trait.onnx`, opts);
+      this.sessSpectral = await ort.InferenceSession.create(`${BASE}models/spectral_4class.onnx`, opts);
       return cfg;
     })();
 

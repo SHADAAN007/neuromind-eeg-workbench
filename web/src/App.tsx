@@ -39,6 +39,8 @@ const CLASS_META = [
   { key: 'MED_EXPERT', label: 'Meditating · Trained Trait', short: 'Med / Trained', tone: 'teal' },
 ];
 
+const BASE = import.meta.env.BASE_URL;
+
 export function App() {
   const [tab, setTab] = useState<MainTab>('console');
   const [inputMode, setInputMode] = useState<InputMode>('vault');
@@ -123,8 +125,8 @@ export function App() {
       try {
         const [cfg, vaultResp, benchResp] = await Promise.all([
           onnxEngine.init(),
-          fetch('/data/client_test_vault.json'),
-          fetch('/data/benchmark_results.json'),
+          fetch(`${BASE}data/client_test_vault.json`),
+          fetch(`${BASE}data/benchmark_results.json`),
         ]);
         if (!vaultResp.ok || !benchResp.ok) {
           throw new Error('Failed to load evaluation artifacts from /data/.');
@@ -332,7 +334,7 @@ export function App() {
         <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-4 px-5 py-3">
           <div className="flex items-center gap-3">
             <img
-              src="/brand-mark.png"
+              src={`${BASE}brand-mark.png`}
               alt="NeuroMind mark"
               className="h-9 w-9 object-contain"
               style={{ mixBlendMode: 'multiply' }}
