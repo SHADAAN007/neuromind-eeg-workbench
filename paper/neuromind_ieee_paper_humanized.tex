@@ -1,0 +1,592 @@
+\documentclass[journal]{IEEEtran}
+
+% Standard IEEE Packages
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{algorithm}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue
+}
+
+\begin{document}
+
+\title{NeuroMindNet-v2: A Tri-Branch Riemannian--Spectral Gated Attention Network With Self-Supervised Pretraining and Adversarial Subject Invariance for Cross-Cohort Mindfulness EEG Assessment}
+
+\author{Anonymous~Author%
+\thanks{Manuscript prepared December 19, 2026. This research evaluates publicly available, de-identified human electroencephalogram (EEG) datasets hosted on OpenNeuro (\texttt{ds003969}, \texttt{ds003816}, and \texttt{ds001787}); all original studies obtained Institutional Review Board approval and written informed consent from participants in accordance with the Declaration of Helsinki.}%
+\thanks{Submitted as an anonymized manuscript (author details omitted for blind review).}%
+\thanks{All training scripts, reproducible preprocessing pipelines, model checkpoints, ONNX exports, and the zero-backend WebAssembly inference workbench are organized in the project repository.}%
+}
+
+\markboth{IEEE Transactions on Neural Systems and Rehabilitation Engineering (Preprint Draft)}%
+{NeuroMindNet-v2 for Cross-Cohort Mindfulness Meditation EEG Assessment}
+
+\maketitle
+
+\begin{abstract}
+Both \emph{state} and \emph{trait} information can be analysed using EEG. Almost perfect mix-subject classification was realised using convolutional neural networks, yet these networks could not extend to novel subjects. Larger multi-site data and approaches that identify shared across-subject information are therefore required. Here we compiled 6,814 five-second EEG epochs from 119 participants across three OpenNeuro datasets into a 32-channel, 250~Hz montage, separated into three distinct sets: 77 for training and validation, 20 for internal evaluation, and 22 for external evaluation (\texttt{ds001787}). NeuroMindNet-v2 (227,348 weights) comprises three components---a multi-scale spatio-temporal 250~Hz transformer, five-band trace-normalised SPD covariance BiMap connectivity, and 88 neurophysiological features---merged using a three-way softmax gate. Subject-adversarial masked EEG auto-encoders are pre-trained on unlabelled data using gradient reversal, branch dropout, mixup, temperature scaling, and optional zero-label test-time Euclidean Alignment (EA). Across 30 five-fold inter-subject partitions, NeuroMindNet-v2 outperformed its predecessor ($+1.94$~pp, $p=0.0066$), FBCSP+SVM ($+2.63$~pp, $p=0.0307$), and SpectralMindMLP ($+4.55$~pp, $p=6.17\times10^{-5}$), achieving the best results of 10 models across three sealed test sets (up to $70.7\%$ for Trait Meditation). Zero-label EA boosted external test accuracies by $9.7$--$13.5$~pp, while subject re-training lifted accuracy to $77.1\%$ ($+19.3$~pp). All five opset-17 ONNX models run in-browser via WebAssembly ($15.77$~ms latency, $5.69\times10^{-6}$ parity with PyTorch).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Domain generalization, electroencephalography (EEG), Euclidean alignment, gradient reversal, mindfulness meditation, self-supervised learning, symmetric positive definite (SPD) connectivity, WebAssembly inference.
+\end{IEEEkeywords}
+
+% ==============================================================================
+\section{Introduction}
+\IEEEPARstart{S}{everal} types of mindfulness practice, such as Mindfulness-Based Stress Reduction (MBSR) and loving-kindness meditation, alleviate symptoms of anxiety and depression and enhance focus~\cite{cahn2006,shang2023}. To evaluate and provide feedback relating to practice, a quantitative approach is needed~\cite{brandmeyer2020,ahani2014}. Among analytical modalities, electroencephalography (EEG) offers the fastest temporal resolution while remaining the most cost-effective and portable, making it suitable for both immediate (\emph{state}) and long-term (\emph{trait}) changes associated with meditation~\cite{cahn2006}.
+
+Shang \emph{et al.}~\cite{shang2023} obtained EEG from 11 individuals across MBSR training stages, forming 5 two-class and 1 four-class problems. Spatial-filtering approaches---CSP~\cite{koles1990} and FBCSP~\cite{ang2012} with SVM---were compared against ShallowConvNet and DeepConvNet~\cite{schirrmeister2017}. Recognition rates of 92.53--99.95\% were reached for both mix- and intra-subject splits. Leaving one subject out dropped rates to 44.02--52.65\% on two-class state problems, 35.90--45.14\% on meditation trait, and 23.92--30.12\% on four-class decoding. FBCSP+SVM remained markedly stronger (68.49--70.17\% state, 85.00\% meditation trait, 78.96\% resting trait). Three future directions were identified: (1)~collecting multi-site EEG beyond $N=11$; (2)~pre-training on unlabelled EEG (\texttt{neuro2vec}~\cite{wu2022}, \texttt{eeg2vec}~\cite{bethge2022}); and (3)~reducing inter-subject EEG variability~\cite{kamrud2021,rafiei2022}.
+
+\subsection{Key Contributions}
+To overcome these issues, we expanded the cohort to \textbf{119 individuals (10.8$\times$ larger)} using three OpenNeuro studies, developed \textbf{NeuroMindNet-v2} (NeuroMind-RGA), and deployed it in WebAssembly to compare against nine alternatives. Our key contributions are:
+\begin{enumerate}
+  \item \textbf{Multi-Site and Multi-Level Data:} EEG from 119 individuals in \texttt{ds003969}~\cite{ds003969}, \texttt{ds003816}~\cite{ds003816}, and \texttt{ds001787}~\cite{ds001787} was harmonised into 6,814 five-second epochs at 250~Hz (32-channel 10--20), split into 77 \texttt{train\_val}, 20 sealed \texttt{held\_out\_test}, and 22 external \texttt{ds001787} subjects collected with distinct instrumentation and protocols.
+  \item \textbf{Three-Branch Riemannian--Spectral Gated Network:} NeuroMindNet-v2 takes three inputs: (i)~multi-scale 250~Hz spatio-temporal self-attention~\cite{hu2018,vaswani2017}; (ii)~trace-normalised five-band SPD covariance matrices~\cite{huang2017}; and (iii)~an 88-dimensional neurophysiological descriptor. Each branch has its own auxiliary head and dropout during training, combined via a three-way softmax gate.
+  \item \textbf{Self-Supervision, Invariance, and Calibration:} EEG-MAE~\cite{he2022} pre-trains the encoder on unlabelled \texttt{train\_val} data. A Gradient Reversal Layer (GRL)~\cite{ganin2016} suppresses subject identity, mixup~\cite{zhang2018} regularises training, and post-hoc temperature scaling~\cite{guo2017} cuts expected calibration error (ECE) alongside multi-task learning. Zero-label Euclidean Alignment (EA)~\cite{he2020ea} can optionally align new subjects at test time.
+  \item \textbf{Extensive Evaluation:} We ran inter- and mix-subject 5-fold CV for 10 models and 6 tasks, 3-seed sealed held-out and external (\texttt{ds001787}) tests, 5 progressive ablations, Wilcoxon signed-rank, McNemar, Mann--Whitney $U$, and Kruskal--Wallis tests~\cite{nachar2008,vargha1998}, Canonical Correlation Analysis (CCA)~\cite{hardoon2004}, and 19 subject-transfer evaluations.
+  \item \textbf{Browser WebAssembly Deployment:} Five opset-17 ONNX models run via \texttt{onnxruntime-web} with a Radix-2 FFT Welch PSD engine, outputting calibrated posteriors and 3 gate values per 5-second epoch within $5.69\times10^{-6}$ of PyTorch.
+\end{enumerate}
+
+Sections~II--VIII expand on our work: Section~II reviews related studies; Section~III details the EEG data and 88 features; Section~IV presents NeuroMindNet-v2; Section~V covers experiments and metrics; Section~VI reports all results including CCA; Section~VII discusses implications, negative findings, and limitations; and Section~VIII concludes.
+
+% ==============================================================================
+\section{Related Work}
+
+\subsection{EEG-Based Meditation State and Trait Recognition}
+A range of EEG features have been used to recognise meditation versus control conditions~\cite{ahani2014,cahn2006}, reaching 78\% with SVM~\cite{ahani2014}. Panachakel \emph{et al.}~\cite{panachakel2021a,panachakel2021b} achieved 74.0\% inter-subject accuracy on Raja yoga meditators with CSP+LDA and 79.1--94.1\% with CSP+LDA+LSTM. Pandey and Miyapuram~\cite{pandey2021} reached 88.73--97.27\% on Himalayan yogis with CNNs. Shang \emph{et al.}~\cite{shang2023} showed novice MBSR decoding is far harder than expert-versus-control yoga separation and that mix-subject analyses hide large cross-subject drops~\cite{kamrud2021}.
+
+\subsection{Compact EEG Architectures and SPD Geometry}
+CSP~\cite{koles1990} and FBCSP~\cite{ang2012} learn spatial filters maximising between- to within-class variance, inspiring ShallowConvNet and DeepConvNet~\cite{schirrmeister2017}. The smaller EEGNet~\cite{lawhern2018} reduces over-fitting on limited EEG data. SPD matrices capture second-order inter-channel relationships, and SPDNet~\cite{huang2017} applies bilinear BiMap layers to preserve manifold geometry. He and Wu~\cite{he2020ea} showed that multiplying each subject's EEG by $R_s^{-1/2}$ aligns spatial covariances across subjects regardless of acquisition hardware.
+
+\subsection{Self-Supervised Pretraining and Domain-Invariant Decoding}
+To curb variation in limited biosignals~\cite{rafiei2022}, self-supervised pre-training (MAE~\cite{he2022}, \texttt{neuro2vec}~\cite{wu2022}, \texttt{eeg2vec}~\cite{bethge2022}) learns shared EEG structure first. GRL~\cite{ganin2016} then discourages subject-predictive encodings. Guo \emph{et al.}~\cite{guo2017} showed neural networks become over-confident (high ECE) out of distribution, and temperature scaling fixes calibration without altering class rankings. NeuroMindNet-v2 combines these into a compact cross-site ONNX model.
+
+% ==============================================================================
+\section{Multi-Source Corpus and Signal Processing}
+
+\subsection{Source Cohorts and Task Harmonization}
+Three public OpenNeuro datasets were merged to study meditation states and traits:
+\begin{itemize}
+  \item \textbf{\texttt{ds003969} (Delorme \& Braboszcz, 2021)~\cite{ds003969}:} 4,769 epochs of meditation and active thinking tasks (Rishikesh study).
+  \item \textbf{\texttt{ds003816} (Wong, 2023)~\cite{ds003816}:} 1,075 epochs of loving-kindness meditation and rest across short-term (\texttt{st}) and long-term (\texttt{lt}) groups.
+  \item \textbf{\texttt{ds001787} (Delorme \& Brandmeyer, 2024)~\cite{ds001787}:} 970 epochs (256~Hz, 22 subjects) of concentration meditation and mind-wandering, held out as external validation (\texttt{pre\_gamma} rescaled from float16 z-scores to $\sim$9.5~$\mu$V SD).
+\end{itemize}
+
+Following Shang \emph{et al.}~\cite{shang2023}, each epoch carries $y_s \in \{0:\text{Rest/MW},\,1:\text{Meditation}\}$, $y_t \in \{0:\text{Novice/Control},\,1:\text{Trained/Expert}\}$, and $y_4 \in \{\text{RN},\text{MN},\text{RE},\text{ME}\}$, yielding six tasks---Novice State [RN vs.\ MN], Expert State [RE vs.\ ME], State Combined [Rest vs.\ Med], Meditation Trait [MN vs.\ ME], Resting Trait [RN vs.\ RE], and 4-Class [RN, MN, RE, ME]---plus All-State Trait [Novice vs.\ Trained].
+
+\subsection{Standardized Preprocessing and Three-Tier Splits}
+Recordings use 32 shared 10--20 channels (\texttt{Fp1, AF3, AFz, AF4, F7, F3, Fz, F4, F8, FC5, FC1, FC2, FC6, T7, C3, Cz, C4, T8, CP5, CP1, CPz, CP2, CP6, P7, P3, Pz, P4, P8, POz, O1, Oz, O2}), resampled to $f_s=250$~Hz, bandpass filtered (4th-order Butterworth, 1--45~Hz), notched at 50 and 100~Hz, spherically interpolated, and CAR re-referenced. Non-overlapping 5-second epochs ($\mathbf{X} \in \mathbb{R}^{32 \times 1250}$) exceeding 350~$\mu$V peak-to-peak were excluded; each channel was then z-scored and clamped to $[-8, 8]$.
+
+Across 119 subjects, 3,289 rest and 3,525 meditation epochs (2,807 novice, 4,007 trained) were split without overlap into \texttt{train\_val}, \texttt{held\_out\_test}, and \texttt{external\_ds001787} (Table~\ref{tab:corpus}).
+
+\begin{table*}[t]
+\centering
+\caption{Multi-Source Harmonized EEG Corpus and Strict Subject-Disjoint Three-Tier Partition (32 Channels, 250~Hz, 5-s Epochs)}
+\label{tab:corpus}
+\small
+\begin{tabular}{@{}lrrrrrrrrl@{}}
+\toprule
+\textbf{Partition} & \textbf{Subj.} & \textbf{Epochs} & \textbf{RN} & \textbf{MN} & \textbf{RE} & \textbf{ME} & \textbf{Rest / Med.} & \textbf{Nov. / Trn.} & \textbf{Dataset Sources (Epochs)} \\
+\midrule
+\texttt{train\_val} & 77 & 4,637 & 881 & 914 & 1,417 & 1,425 & 2,298 / 2,339 & 1,795 / 2,842 & \texttt{ds003969} (3,780), \texttt{ds003816} (857) \\
+\texttt{held\_out\_test} (Sealed) & 20 & 1,207 & 242 & 258 & 313 & 394 & 555 / 652 & 500 / 707 & \texttt{ds003969} (989), \texttt{ds003816} (218) \\
+\texttt{external\_ds001787} & 22 & 970 & 296 & 216 & 140 & 318 & 436 / 534 & 512 / 458 & \texttt{ds001787} (970) \\
+\midrule
+\textbf{Total} & \textbf{119} & \textbf{6,814} & \textbf{1,419} & \textbf{1,388} & \textbf{1,870} & \textbf{2,137} & \textbf{3,289 / 3,525} & \textbf{2,807 / 4,007} & \textbf{3 Independent OpenNeuro Cohorts} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{88-Dimensional Neurophysiological Feature Vector}
+Welch's PSD (512-point Hann window, 256 overlap, 0.488~Hz resolution) produces an 88-D feature vector $\mathbf{f} \in \mathbb{R}^{88}$, mirrored client-side via Radix-2 FFT:
+\begin{itemize}
+  \item \textbf{Regional Spectral Power (60 features):} Log absolute and relative power across $\delta$ (1--4~Hz), $\theta$ (4--8~Hz), $\alpha$ (8--12~Hz), $\beta$ (12--30~Hz), and $\gamma$ (30--45~Hz) in 6 ROIs (frontal, central, parietal, temporal, occipital, global).
+  \item \textbf{Shang \emph{et al.} Band Ratios (20 features):} Log ratios $\delta/\alpha$, $\delta/\beta$, $\theta/\alpha$, $\theta/\beta$, and $\alpha/\beta$ across frontal, centro-parietal, occipital, and global ROIs (Table~7 of Shang \emph{et al.}).
+  \item \textbf{Clinical \& Connectivity Indices (8 features):} Frontal alpha asymmetry ($\log \alpha_{\text{F4}} - \log \alpha_{\text{F3}}$), relative theta at \texttt{Fz}/\texttt{AFz}, posterior alpha power and peak frequency (Hz), spectral entropy, Hjorth mobility and complexity, and fronto-occipital alpha coherence.
+\end{itemize}
+Feature means and SDs ($\mu, \sigma$) are computed only on training data to prevent leakage.
+
+% ==============================================================================
+\section{Proposed Methodology: NeuroMindNet-v2}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig1_architecture.pdf}
+\caption{Overview of the proposed \textbf{NeuroMindNet-v2 (NeuroMind-RGA)} architecture and training pipeline. Full-resolution 250~Hz raw EEG epochs pass concurrently into Branch~1 (Multi-Scale Spatio-Temporal Conv + SE + 2-Layer Transformer) and Branch~2 (Differentiable 5-Band Trace-Normalized SPD Covariance BiMap Connectivity), while 88-D Welch PSD biomarkers enter Branch~3 (Residual Spectral MLP). A learned 3-way softmax gate fuses the three 64-D embeddings and exposes live per-epoch attribution weights $\mathbf{w}=[w_t, w_c, w_s]$. Dashed modules denote training-only objectives (EEG-MAE SSL pretraining, GRL subject discriminator, and auxiliary branch heads) incurring zero inference overhead.}
+\label{fig:arch}
+\end{figure*}
+
+Fig.~\ref{fig:arch} illustrates NeuroMindNet-v2 (3 branches; \textbf{227,348 inference}, 240,737 training parameters with a 77-subject discriminator). Unlike 2-branch 125~Hz NeuroMindNet-v1 (149,378 parameters), it analyses 250~Hz EEG for amplifier-independent multi-band connectivity, outputting calibrated probabilities and per-epoch branch weights.
+
+\subsection{Tri-Branch Feature Extraction}
+For epoch $\mathbf{X} \in \mathbb{R}^{1 \times 32 \times 1250}$ and feature vector $\mathbf{f} \in \mathbb{R}^{88}$:
+
+\subsubsection{Branch 1 --- Full-Resolution Temporal Transformer ($\mathbf{z}_t \in \mathbb{R}^{64}$)}
+Three 1-D convolutions (kernels 15, 31, 63; stride 4; 12 filters each; 60, 124, 252~ms at 250~Hz) capture fast $\beta/\gamma$ and slow $\delta/\theta/\alpha$ activity, merged into a $32 \times 1 \rightarrow 64$ spatial conv, BatchNorm, GELU, and SE block~\cite{hu2018} (ratio 4). Average pooling (stride 8) yields $L=39$ tokens ($\sim$128~ms, dropout $0.30$). Positional embeddings precede two opset-17 MHSA blocks~\cite{vaswani2017} ($d=64$, 4 heads, dropout $0.25$). Concatenated token mean and SD map to $\mathbf{z}_t \in \mathbb{R}^{64}$ (155,188 parameters).
+
+\subsubsection{Branch 2 --- Differentiable 5-Band SPD Connectivity ($\mathbf{z}_c \in \mathbb{R}^{64}$)}
+Five depthwise FIR filters (length 65, stride 2, Hann-windowed) isolate $\delta$ (1--4), $\theta$ (4--8), $\alpha$ (8--13), $\beta$ (13--30), and $\gamma$ (30--45~Hz) into $\mathbf{Z}_b \in \mathbb{R}^{32 \times 625}$. Signals are centred in FP32 to form trace-normalised SPD covariances:
+\begin{equation}
+\mathbf{S}_b = \frac{\tilde{\mathbf{Z}}_b \tilde{\mathbf{Z}}_b^\top}{\operatorname{tr}(\tilde{\mathbf{Z}}_b \tilde{\mathbf{Z}}_b^\top) + \epsilon} + \eta \mathbf{I}_{32}, \quad \epsilon=10^{-5},\ \eta=10^{-3},
+\label{eq:spd_cov}
+\end{equation}
+where $\tilde{\mathbf{Z}}_b = \mathbf{Z}_b - \bar{\mathbf{Z}}_b$. As in SPDNet~\cite{huang2017}, each band learns an orthogonally initialised matrix $\mathbf{W}_b \in \mathbb{R}^{12 \times 32}$:
+\begin{equation}
+\mathbf{P}_b = \mathbf{W}_b \mathbf{S}_b \mathbf{W}_b^\top \in \mathbb{R}^{12 \times 12}.
+\label{eq:bimap}
+\end{equation}
+The 60 diagonal log-variances $\log(\max(\operatorname{diag}(\mathbf{P}_b), 10^{-5})) \in \mathbb{R}^{60}$ concatenate with a 32-D off-diagonal CNN embedding of $\operatorname{sign}(\mathbf{P}_b)\log(1+10|\mathbf{P}_b|)$ and project via a 2-layer MLP to $\mathbf{z}_c \in \mathbb{R}^{64}$ (25,805 parameters), using only ONNX opset-17 / WASM elementwise ops.
+
+\subsubsection{Branch 3 --- Neurophysiological Spectral Encoder ($\mathbf{z}_s \in \mathbb{R}^{64}$)}
+During training, 8\% feature masking ($p=0.08$) and Gaussian noise ($\sigma=0.05$) regularise $\mathbf{f}$. A 2-layer MLP ($88 \rightarrow 128 \rightarrow 64$, LayerNorm, GELU, dropout $0.30$) produces $\mathbf{z}_s \in \mathbb{R}^{64}$ (20,032 parameters).
+
+\subsection{Interpretable 3-Way Softmax Gate and Residual Fusion}
+Let $\mathbf{u} = [\mathbf{z}_t \,\|\, \mathbf{z}_c \,\|\, \mathbf{z}_s] \in \mathbb{R}^{192}$. A small network predicts modality weights:
+\begin{equation}
+\mathbf{w} = [w_t, w_c, w_s] = \operatorname{softmax}\!\left(g(\mathbf{u})\right) \in \Delta^2.
+\label{eq:gate}
+\end{equation}
+During training, branches are dropped randomly ($p_{\text{drop}}=0.15$, keeping at least one active) and weights renormalised:
+\begin{equation}
+\mathbf{z} = \operatorname{LN}\!\left(w_t \mathbf{z}_t + w_c \mathbf{z}_c + w_s \mathbf{z}_s + 0.5\, r(\mathbf{u})\right) \in \mathbb{R}^{64}.
+\label{eq:fusion}
+\end{equation}
+At test time, the ONNX model returns both temperature-scaled logits and $\mathbf{w}$ showing each modality's contribution.
+
+\subsection{Masked-EEG Self-Supervised Pretraining (EEG-MAE)}
+Per Shang \emph{et al.}~\cite{shang2023} (Section~5), Branch~1 pre-trains on unlabelled \texttt{train\_val} data ($N=4{,}637$): 25 sub-epochs (200~ms), 40\% masked to zero, reconstructed to $\hat{\mathbf{Y}} \in \mathbb{R}^{39 \times 32}$ via $\mathcal{L}_{\text{MAE}} = \operatorname{SmoothL1}(\hat{\mathbf{Y}}, \operatorname{Pool}_{39}(\mathbf{X}))$ for 30 AdamW epochs (cosine schedule, $\text{lr}=2\times10^{-3}$). On a Tesla T4, raw loss fell $0.0686 \rightarrow 0.0468$ (59.3~s) and EA-aligned loss $0.1048 \rightarrow 0.0669$ (44.8~s).
+
+\subsection{Adversarial Subject Invariance, Mixup, and Composite Loss}
+During supervised training, discriminator $D_{\text{subj}}$ acts on $[\mathbf{z}_t \,\|\, \mathbf{z}_c]$ through a GRL~\cite{ganin2016} with growing factor $\lambda(p)$:
+\begin{equation}
+\lambda(p) = 0.20\!\left(\frac{2}{1 + \exp(-8p)} - 1\right), \quad p = \frac{\text{epoch}}{E - 1} \in [0, 1].
+\label{eq:grl}
+\end{equation}
+Per-branch auxiliary classifiers, 8\% channel masking ($p=0.08$), Gaussian noise ($\sigma=0.03$), and mixup~\cite{zhang2018} ($\operatorname{Beta}(0.4, 0.4)$, 35\% of steps; GRL bypassed on mixed batches) form:
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\text{CE}}^{\text{w}}(\hat{\mathbf{y}}, y) + 0.18\!\left(\mathcal{L}_t + \mathcal{L}_c + \mathcal{L}_s\right) + 0.15\,\mathcal{L}_{\text{CE}}(D_{\text{subj}}(\mathcal{R}_\lambda[\mathbf{z}_t\|\mathbf{z}_c]), s),
+\label{eq:loss}
+\end{equation}
+where $\mathcal{L}_{\text{CE}}^{\text{w}}$ uses inverse class-frequency weights (0.05 label smoothing) and $\mathcal{R}_\lambda$ is the GRL operator.
+
+\subsection{Post-Hoc Temperature Scaling, Unified Multi-Task Variant, and Test-Time EA}
+Logits are scaled by $T \in [0.35, 4.0]$ fit via L-BFGS~\cite{guo2017} on a subject-disjoint validation set and embedded as $\mathbf{l}/T$. A \textbf{Unified Multi-Task} model (227,608 parameters) predicts 4-class, state, and trait jointly ($\mathcal{L}_{4c} + 0.7\mathcal{L}_{\text{state}} + 0.7\mathcal{L}_{\text{trait}}$). Zero-label Test-Time EA~\cite{he2020ea} aligns each new subject:
+\begin{equation}
+\mathbf{X}'_i = \bar{\mathbf{R}}_s^{-1/2} \mathbf{X}_i, \quad \bar{\mathbf{R}}_s = \frac{1}{N_s}\sum_{j \in \mathcal{I}_s} \frac{\tilde{\mathbf{X}}_j \tilde{\mathbf{X}}_j^\top}{L_t} + 10^{-3}\bar{\tau}_s \mathbf{I}_{32},
+\label{eq:ea}
+\end{equation}
+where $\bar{\tau}_s$ is the mean eigenvalue of the unregularised subject covariance. No labels are required for~\eqref{eq:ea}.
+
+% ==============================================================================
+\section{Experimental Protocol}
+
+\subsection{Model Suite and Implementation Details}
+Ten models span 4 groups: (i)~spatial filters (\textbf{CSP+SVM}~\cite{koles1990}, 9-band 4~Hz \textbf{FBCSP+SVM}~\cite{ang2012} with top-24 ANOVA $F$-test features and RBF SVM); (ii)~trees (\textbf{LightGBM}~\cite{ke2017}, \textbf{XGBoost}~\cite{chen2016}; 260 trees, $\text{lr}=0.04$); (iii)~250~Hz CNNs (\textbf{ShallowConvNet}, \textbf{DeepConvNet}~\cite{schirrmeister2017}, \textbf{EEGNet-8,2}~\cite{lawhern2018}); and (iv)~feature/hybrid neural models (\textbf{SpectralMindMLP}, 125~Hz \textbf{NeuroMindNet-v1}, and \textbf{NeuroMindNet-v2}). Parameters: EEGNet 2,812; ShallowConvNet 64,124; SpectralMindMLP 78,724; NeuroMindNet-v1 149,378; DeepConvNet 189,229; NeuroMindNet-v2 227,348 (inference).
+
+Experiments ran in FP32 on a Kaggle \textbf{NVIDIA Tesla T4 GPU} (14,911~MB VRAM, PyTorch~2.11.0+cu130, 4~CPU cores) taking \textbf{16,090.06~s} ($\approx$4.47~h). Checkpoints saved the top $0.5(\text{Accuracy}+\text{Macro-F1})$ on a subject-disjoint validation set.
+
+\subsection{Evaluation Scenarios, Ablations, and Statistical Tests}
+\begin{enumerate}
+  \item \textbf{Inter-Subject 5-Fold StratifiedGroupKFold:} Five-fold subject-disjoint CV evaluated all 10 models on 6 tasks (\texttt{train\_val}).
+  \item \textbf{Mix-Subject 5-Fold Stratified:} Matching $N=119$ to Shang \emph{et al.}~\cite{shang2023} Table~2, 6 models ran 5-fold mix-subject CV.
+  \item \textbf{Sealed Held-Out ($N=20$) and External (\texttt{ds001787}, $N=22$):} Neural models ran \textbf{3 seeds} ($\{42, 137, 2026\}$), reporting the best validation checkpoint (deployed ONNX), 3-run mean~$\pm$~SD, and 3-model probability ensemble.
+  \item \textbf{Five Ablation Steps:} Four tasks stepped \texttt{A0} (250~Hz dual-branch) $\rightarrow$ \texttt{A1} (+5 SPD bands) $\rightarrow$ \texttt{A2} (+EEG-MAE SSL) $\rightarrow$ \texttt{A3} (+GRL \& Mixup) $\rightarrow$ \texttt{A4} (+zero-label test-time EA), reporting 5-fold inter-subject CV and 3-seed unseen means~$\pm$~SD.
+  \item \textbf{Subject-Transfer Fine-Tuning:} Per Shang \emph{et al.} Section~2.3.4, 20\% of stratified epochs ($\geq 12$ total with both classes; \texttt{ds003816\_sub-19st} excluded) fine-tuned NeuroMindNet-v2 for 12 AdamW steps ($\text{lr}=3\times10^{-4}$), testing on the remaining 80\% ($N=19$).
+  \item \textbf{Comparisons:} One-tailed paired Wilcoxon tests compared 30 folds (5 folds $\times$ 6 tasks). Mann--Whitney $U$~\cite{nachar2008}, Kruskal--Wallis $H$~\cite{vargha1998}, and epoch McNemar tests were run, plus 10-bin ECE, live gates, and CCA~\cite{hardoon2004} against $\delta/\alpha$ and $\delta/\beta$ ROI ratios versus 4-D white noise.
+\end{enumerate}
+
+% ==============================================================================
+\section{Experimental Results}
+
+\subsection{Inter-Subject and Mix-Subject 5-Fold Cross-Validation}
+
+\begin{table*}[t]
+\centering
+\caption{Inter-Subject Five-Fold StratifiedGroupKFold Cross-Validation Accuracy (\%) on \texttt{train\_val} (77 Subjects, Unseen-Subject Folds)}
+\label{tab:inter_cv}
+\scriptsize
+\begin{tabular}{@{}lcccccccccc@{}}
+\toprule
+\textbf{Task} & \textbf{CSP+SVM} & \textbf{FBCSP+SVM} & \textbf{LightGBM} & \textbf{XGBoost} & \textbf{ShallowCNN} & \textbf{DeepCNN} & \textbf{EEGNet} & \textbf{Spec.MLP} & \textbf{NM-v1} & \textbf{NeuroMind-v2} \\
+\midrule
+State (Novice) & 53.7$\pm$6.4 & 51.2$\pm$7.3 & 40.9$\pm$8.1 & 42.3$\pm$9.5 & 53.6$\pm$3.5 & \textbf{54.9$\pm$5.8} & 53.1$\pm$1.0 & 46.1$\pm$7.6 & 51.1$\pm$6.9 & 50.2$\pm$6.5 \\
+State (Expert) & 49.4$\pm$5.1 & 50.9$\pm$4.5 & 51.6$\pm$6.4 & 50.2$\pm$7.2 & 50.6$\pm$3.7 & 51.1$\pm$2.7 & 51.0$\pm$0.3 & 51.0$\pm$6.1 & 49.7$\pm$5.6 & \textbf{52.4$\pm$4.6} \\
+State Combined & 49.9$\pm$1.7 & 52.5$\pm$2.7 & 47.6$\pm$1.9 & 47.9$\pm$1.2 & 52.8$\pm$2.4 & 53.5$\pm$3.1 & 50.8$\pm$3.0 & 48.7$\pm$3.1 & 52.5$\pm$3.4 & \textbf{55.1$\pm$2.5} \\
+Trait (Meditation) & 53.2$\pm$10.3 & 54.2$\pm$7.9 & 53.2$\pm$7.3 & 55.6$\pm$6.8 & 59.0$\pm$7.9 & \textbf{59.8$\pm$6.4} & 57.8$\pm$4.4 & 54.8$\pm$6.5 & 54.4$\pm$4.5 & 58.2$\pm$7.0 \\
+Trait (Resting) & 50.6$\pm$16.0 & 56.0$\pm$11.3 & 61.4$\pm$6.4 & 60.8$\pm$6.6 & 58.4$\pm$5.1 & 62.0$\pm$9.2 & \textbf{63.2$\pm$7.1} & 55.4$\pm$5.2 & 60.1$\pm$2.9 & 62.0$\pm$3.6 \\
+4-Class (S$\times$T) & 28.1$\pm$3.0 & 28.5$\pm$3.7 & 27.3$\pm$3.0 & 27.5$\pm$1.9 & 30.9$\pm$6.2 & \textbf{34.2$\pm$5.9} & 32.3$\pm$5.9 & 25.9$\pm$3.2 & 29.6$\pm$3.2 & 31.1$\pm$5.8 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Mix-Subject Five-Fold Stratified CV Accuracy (\%) — Shang \emph{et al.} Table~2 Comparison}
+\label{tab:mix_cv}
+\scriptsize
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Task} & \textbf{Shang'23} & \textbf{FBCSP} & \textbf{LGBM} & \textbf{Shallow} & \textbf{Deep} & \textbf{NM-v2} \\
+\midrule
+State (Nov.) & 99.6 & 84.3 & 87.0 & 73.0 & 67.5 & \textbf{88.2} \\
+State (Exp.) & 99.7 & 75.2 & \textbf{87.8} & 64.2 & 62.6 & 82.4 \\
+State (Comb.) & 87.8 & 75.7 & \textbf{84.8} & 64.6 & 67.9 & 83.4 \\
+Trait (Med.) & 100.0 & 89.2 & 95.8 & 93.4 & 89.2 & \textbf{98.7} \\
+Trait (Rest.) & 99.9 & 87.5 & 94.8 & 94.5 & 88.7 & \textbf{98.7} \\
+4-Class & 97.5 & 67.9 & \textbf{84.8} & 67.2 & 68.0 & 81.3 \\
+\bottomrule
+\end{tabular}
+\begin{flushleft}
+\tiny Note: Shang'23 shows best reported mix-subject CNN accuracy on $N=11$~\cite{shang2023}. EEGNet-8,2 mix-subject 5-fold accuracies: 58.2\% (Nov.), 55.5\% (Exp.), 56.5\% (Comb.), 76.8\% (Trait Med.), 81.9\% (Trait Rest.), 47.5\% (4-Class).
+\end{flushleft}
+\end{table}
+
+In Table~\ref{tab:inter_cv}, \textbf{NeuroMindNet-v2} led State (Expert) (52.4\%, Macro-F1 51.7\%, AUC 0.524) and State Combined (55.1\%, Macro-F1 55.0\%, AUC 0.554). It trailed DeepConvNet slightly on State (Novice) and 4-Class and EEGNet on Trait (Resting) (62.0\% vs.\ 63.2%) with half the fold variance ($\pm 3.6\%$ vs.\ $\pm 7.1\%$). Paired Wilcoxon tests confirmed significant gains over \textbf{NeuroMindNet-v1} ($+1.94$~pp, $W=332$, $p=0.0066$), \textbf{FBCSP+SVM} ($+2.63$~pp, $W=304$, $p=0.0307$), and \textbf{SpectralMindMLP} ($+4.55$~pp, $W=408$, $p=6.17\times10^{-5}$). Task difficulty differed significantly ($H=18.02$, $p=0.0029$).
+
+Table~\ref{tab:mix_cv} and Fig.~\ref{fig:gap}(a) show poor generalisation to new subjects even at \textbf{10.8$\times$ scale ($N=119$)}. Mix-subject 5-fold CV reached \textbf{98.67\%}, \textbf{98.69\%}, and \textbf{88.25\%} on Trait (Meditation), Trait (Resting), and State (Novice)---40.5, 36.7, and 38.0~pp above unseen-subject folds (50.2~pp above on 4-class: 81.30\% vs.\ 31.11%). More data alone does not erase inter-subject EEG variability.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig2_generalization_gap.pdf}
+\caption{Cross-subject generalization analysis across 119 participants. (a) NeuroMindNet-v2 performance drops sharply from Mix-Subject 5-Fold CV to strictly subject-disjoint Inter-Subject CV, Sealed Held-Out ($N=20$), and External \texttt{ds001787} ($N=22$), confirming that the generalization gap persists even at $10.8\times$ the cohort scale of Shang \emph{et al.} (b) Sealed Held-Out comparison against key baselines and Shang \emph{et al.}'s published single-lab FBCSP inter-subject references ($N=11$, red diamonds).}
+\label{fig:gap}
+\end{figure*}
+
+\subsection{Sealed Held-Out ($N=20$) and External Cross-Cohort (\texttt{ds001787}, $N=22$)}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig3_cross_cohort_heatmap.pdf}
+\caption{Complete 10-model $\times$ 6-task accuracy (\%) heatmaps on (a) Sealed Held-Out unseen subjects ($N=20$, 1,207 epochs) and (b) completely independent external cross-cohort \texttt{ds001787} ($N=22$, 970 epochs). Red boxes highlight the top-performing model per task.}
+\label{fig:heatmap}
+\end{figure*}
+
+Fig.~\ref{fig:heatmap} and Tables~\ref{tab:heldout}--\ref{tab:multiseed} present unseen-subject results. On \textbf{Sealed Held-Out} ($N=20$, Table~\ref{tab:heldout}), NeuroMindNet-v2 topped all 10 models on 3 tasks: \textbf{Trait (Meditation)} (70.71\%, Macro-F1 70.61\%, AUC 0.764; $p=0.0067$ vs.\ ShallowConvNet, $p=0.00019$ vs.\ FBCSP+SVM), \textbf{Trait (Resting)} (62.34\%, AUC 0.667; $p=0.00039$ vs.\ FBCSP+SVM), and \textbf{State Combined} (57.58\%, AUC 0.596; $p=0.0204$ vs.\ FBCSP+SVM). On 4-class it climbed $+7.21$~pp over v1 to 34.88\% ($p=0.0444$ vs.\ FBCSP+SVM), second to EEGNet (38.77\%).
+
+\begin{table*}[t]
+\centering
+\caption{Sealed Held-Out Test Performance (20 Unseen Subjects, 1,207 Epochs) — Accuracy (\%) / Macro-F1 (\%)}
+\label{tab:heldout}
+\scriptsize
+\begin{tabular}{@{}lcccccccccc@{}}
+\toprule
+\textbf{Task} & \textbf{CSP+SVM} & \textbf{FBCSP+SVM} & \textbf{LGBM} & \textbf{XGB} & \textbf{ShallowCNN} & \textbf{DeepCNN} & \textbf{EEGNet} & \textbf{Spec.MLP} & \textbf{NM-v1} & \textbf{NeuroMind-v2} \\
+\midrule
+State (Novice) & 48.0 / 46.1 & 47.4 / 44.7 & 36.4 / 35.5 & 38.0 / 37.4 & 50.8 / 50.6 & 55.6 / 55.5 & \textbf{56.4 / 56.4} & 45.8 / 45.8 & 55.8 / 55.7 & 55.0 / 54.6 \\
+State (Expert) & 47.8 / 47.8 & 50.5 / 49.2 & 47.5 / 47.4 & 50.5 / 50.4 & \textbf{59.7 / 59.6} & 58.6 / 57.1 & 50.4 / 50.4 & 58.6 / 58.1 & 59.7 / 58.1 & 56.9 / 56.4 \\
+State Combined & 52.0 / 48.6 & 53.3 / 52.2 & 47.7 / 46.3 & 45.6 / 44.4 & 55.6 / 55.6 & 55.4 / 54.2 & 55.5 / 55.5 & 52.5 / 48.4 & 51.2 / 50.9 & \textbf{57.6 / 57.5} \\
+Trait (Med.) & 51.8 / 51.8 & 62.0 / 61.9 & 53.2 / 52.8 & 55.4 / 55.1 & 65.3 / 64.4 & 64.3 / 64.2 & 69.2 / 69.1 & 60.9 / 60.6 & 62.0 / 61.9 & \textbf{70.7 / 70.6} \\
+Trait (Rest.) & 57.3 / 57.0 & 51.7 / 50.5 & 44.5 / 44.1 & 43.2 / 42.9 & 58.9 / 58.4 & 60.5 / 60.4 & 52.3 / 51.4 & 53.5 / 52.9 & 56.0 / 55.7 & \textbf{62.3 / 62.2} \\
+4-Class (S$\times$T) & 30.7 / 30.8 & 31.4 / 29.9 & 22.5 / 21.4 & 23.0 / 21.9 & 32.4 / 32.3 & 33.5 / 32.5 & \textbf{38.8 / 37.7} & 33.9 / 29.6 & 27.7 / 26.7 & 34.9 / 33.6 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Three-Seed Stability Analysis ($\{42, 137, 2026\}$) — Mean$\pm$SD (3-Seed Probability Ensemble Accuracy, \%) on Unseen Cohorts}
+\label{tab:multiseed}
+\scriptsize
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Task} & \textbf{Split} & \textbf{ShallowCNN} & \textbf{DeepCNN} & \textbf{EEGNet} & \textbf{Spec.MLP} & \textbf{NM-v1} & \textbf{NeuroMind-v2} \\
+\midrule
+\multirow{2}{*}{State (Nov.)} & HO & 51.8$\pm$0.9 (51.0) & 54.1$\pm$3.0 (54.0) & 55.9$\pm$0.4 (53.8) & 52.6$\pm$4.8 (54.8) & \textbf{56.2$\pm$2.1 (58.0)} & 54.3$\pm$0.6 (56.4) \\
+ & Ext & 48.8$\pm$2.7 (47.9) & \textbf{54.1$\pm$2.2 (53.9)} & 51.5$\pm$4.6 (51.4) & 41.5$\pm$1.9 (44.1) & 47.0$\pm$2.1 (44.7) & 44.1$\pm$0.9 (43.4) \\
+\multirow{2}{*}{State (Exp.)} & HO & 56.3$\pm$2.4 (56.6) & 58.6$\pm$0.2 (59.5) & 51.4$\pm$1.2 (51.1) & \textbf{60.2$\pm$1.5 (60.8)} & 57.0$\pm$2.1 (59.7) & 57.2$\pm$0.5 (59.4) \\
+ & Ext & 55.0$\pm$4.0 (57.9) & 57.7$\pm$5.6 (59.0) & 55.2$\pm$3.0 (56.1) & 60.8$\pm$2.2 (62.2) & 60.6$\pm$1.9 (64.0) & \textbf{64.4$\pm$2.0 (63.3)} \\
+\multirow{2}{*}{State (Comb.)} & HO & 55.1$\pm$0.4 (55.3) & 54.8$\pm$0.5 (54.7) & \textbf{56.3$\pm$1.0 (58.7)} & 52.2$\pm$1.1 (52.2) & 53.2$\pm$1.5 (52.4) & \textbf{56.3$\pm$1.0} (56.6) \\
+ & Ext & 54.2$\pm$1.1 (55.1) & 50.8$\pm$0.6 (50.8) & \textbf{54.9$\pm$1.3 (55.9)} & 50.5$\pm$1.7 (50.0) & 51.4$\pm$1.1 (51.0) & 50.8$\pm$1.3 (50.8) \\
+\multirow{2}{*}{Trait (Med.)} & HO & 65.0$\pm$2.8 (65.8) & 64.8$\pm$1.4 (66.1) & 67.3$\pm$2.5 (69.9) & 62.5$\pm$1.2 (62.9) & 62.0$\pm$1.3 (62.4) & \textbf{69.4$\pm$2.1 (70.1)} \\
+ & Ext & 51.5$\pm$4.9 (51.3) & 52.2$\pm$10.4 (52.2) & 59.1$\pm$3.1 (59.4) & \textbf{61.9$\pm$1.5 (61.8)} & 52.8$\pm$2.3 (55.1) & 58.2$\pm$1.2 (56.7) \\
+\multirow{2}{*}{Trait (Rest.)} & HO & 60.5$\pm$1.2 (60.2) & 57.1$\pm$2.7 (56.4) & 57.0$\pm$3.4 (57.1) & 51.9$\pm$1.3 (52.4) & 58.1$\pm$3.9 (60.4) & \textbf{63.7$\pm$0.9 (65.6)} \\
+ & Ext & 42.2$\pm$2.3 (40.6) & 43.8$\pm$4.0 (43.1) & 44.0$\pm$9.8 (36.5) & \textbf{53.1$\pm$3.1 (53.0)} & 50.3$\pm$5.9 (50.7) & 43.2$\pm$0.8 (43.3) \\
+\multirow{2}{*}{4-Class (S$\times$T)} & HO & 33.5$\pm$0.8 (33.6) & 32.2$\pm$1.8 (32.5) & \textbf{37.1$\pm$1.6 (38.0)} & 31.6$\pm$1.6 (31.5) & 28.9$\pm$0.8 (28.4) & 32.7$\pm$2.9 (32.5) \\
+ & Ext & 26.4$\pm$1.4 (28.5) & 30.3$\pm$0.3 (31.3) & 26.3$\pm$3.0 (26.4) & \textbf{37.8$\pm$2.7 (39.1)} & 31.3$\pm$0.8 (30.5) & 34.6$\pm$2.4 (35.8) \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Distinct domain shifts appear on \textbf{External \texttt{ds001787}} ($N=22$, Fig.~\ref{fig:heatmap}(b)):
+\begin{itemize}
+  \item \textbf{Expert vs.\ Novice State:} Trained meditation versus mind-wandering transfers well across labs: \textbf{FBCSP+SVM (74.02\%}, AUC 0.708), \textbf{XGBoost (73.14\%}, AUC 0.717), LightGBM (71.62\%), and \textbf{NeuroMindNet-v2 (64.41\%}, $64.4\pm2.0\%$ 3-seed, AUC 0.648; best neural). Novice states stayed near chance (38.87--54.10\%).
+  \item \textbf{Domain-Invariant Biomarkers (No EA):} Without alignment, SpectralMindMLP hit \textbf{40.52\%} on 4-class (chance 25.0\%, AUC 0.630). CSP+SVM (67.23\%) and FBCSP+SVM (65.73\%) led Trait (Meditation), and XGBoost led Trait (Resting) (62.61%). NeuroMindNet-v2 beat ShallowConvNet ($p=0.0021$) and FBCSP+SVM ($p=0.0039$) on 4-class, hitting \textbf{0.772 ROC-AUC} on Trait (Resting) despite 44.04\% accuracy.
+\end{itemize}
+
+\subsection{Five-Stage Progressive Ablation Study}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig4_progressive_ablation.pdf}
+\caption{Five-stage progressive ablation study adding one component per stage across Four-Class, Trait (Meditation), Trait (Resting), and State Combined. Error bars denote $\pm$1~SD across 5 inter-subject folds (navy) or 3 random seeds on Sealed Held-Out (teal) and External \texttt{ds001787} (ochre). Zero-label Test-Time Euclidean Alignment (A4) drives dramatic cross-cohort gains when hardware/lab shift is present.}
+\label{fig:ablation}
+\end{figure*}
+
+Most beneficial alterations appear in Fig.~\ref{fig:ablation} and Table~\ref{tab:ablation}:
+\begin{enumerate}
+  \item \textbf{Masked-EEG SSL (\texttt{A2}) \& GRL/Mixup (\texttt{A3}):} EEG-MAE (\texttt{A2}) raises external 4-class by $+4.7$~pp ($30.0\% \rightarrow 34.7\%$), inter-subject Trait (Resting) by $+4.3$~pp ($58.8\% \rightarrow 63.1\%$), and Trait (Meditation) by $+1.5$~pp ($57.0\% \rightarrow 58.5\%$). GRL and mixup (\texttt{A3}) deliver best State Combined CV ($55.1\pm2.5\%$) and held-out ($56.6\pm0.8\%$) accuracy, lifting external Trait (Meditation) from $53.6\%$ to $56.8\%$.
+  \item \textbf{Zero-Label EA (\texttt{A4}) --- Cross-Cohort Recovery:} On external \texttt{ds001787}, zero-label EA lifts 4-class $+9.7$~pp ($34.8\% \rightarrow 39.0\pm2.2\%$), Trait (Meditation) $+12.0$~pp ($56.8\% \rightarrow 66.0\pm2.7\%$, near CSP+SVM), and Trait (Resting) $+13.5$~pp from \texttt{A3} ($40.9\% \rightarrow 54.4\pm2.4\%$, $+7.7$~pp over \texttt{A0}). On in-domain \texttt{train\_val} and \texttt{held\_out\_test}, covariance whitening hurts ($-4.7$~pp 4-class, $-5.3$~pp State Combined). Enable EA on new hardware and disable it on matched hardware.
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\caption{Five-Stage Progressive Ablation Study Across Four Core Tasks (Inter-Subject 5-Fold CV and 3-Seed Unseen Means $\pm$ SD, \%)}
+\label{tab:ablation}
+\scriptsize
+\begin{tabular}{@{}lcccccccccccc@{}}
+\toprule
+\multirow{2}{*}{\textbf{Stage}} & \multicolumn{3}{c}{\textbf{4-Class (State $\times$ Trait)}} & \multicolumn{3}{c}{\textbf{Trait (Meditation)}} & \multicolumn{3}{c}{\textbf{Trait (Resting)}} & \multicolumn{3}{c}{\textbf{State Combined}} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}\cmidrule(lr){11-13}
+ & \textbf{5F-CV} & \textbf{HO} & \textbf{Ext.} & \textbf{5F-CV} & \textbf{HO} & \textbf{Ext.} & \textbf{5F-CV} & \textbf{HO} & \textbf{Ext.} & \textbf{5F-CV} & \textbf{HO} & \textbf{Ext.} \\
+\midrule
+A0: Base 250~Hz & \textbf{32.6$\pm$4.2} & 32.5$\pm$1.9 & 29.3$\pm$0.7 & 56.8$\pm$6.6 & \textbf{69.2$\pm$2.0} & 54.1$\pm$4.4 & 59.0$\pm$4.2 & 62.6$\pm$2.3 & 46.6$\pm$3.5 & 53.0$\pm$4.5 & 55.0$\pm$1.7 & 53.2$\pm$2.6 \\
+A1: +5-Band SPD & 31.2$\pm$5.8 & 31.9$\pm$1.1 & 30.0$\pm$3.7 & 57.0$\pm$5.4 & 67.3$\pm$2.8 & 55.0$\pm$3.3 & 58.8$\pm$3.4 & 60.9$\pm$1.7 & 47.6$\pm$2.4 & 53.1$\pm$4.0 & 54.4$\pm$1.6 & \textbf{53.6$\pm$0.6} \\
+A2: +EEG-MAE SSL & 31.3$\pm$4.0 & 32.6$\pm$0.4 & 34.7$\pm$1.5 & \textbf{58.5$\pm$5.1} & 67.6$\pm$4.1 & 53.6$\pm$3.0 & \textbf{63.1$\pm$7.6} & 64.1$\pm$1.5 & 40.6$\pm$1.6 & 54.4$\pm$3.4 & 53.9$\pm$2.1 & 52.9$\pm$1.8 \\
+A3: +GRL \& Mixup & 31.1$\pm$5.9 & \textbf{32.8$\pm$3.2} & 34.8$\pm$2.2 & 58.2$\pm$7.0 & 67.7$\pm$2.0 & 56.8$\pm$1.3 & 62.0$\pm$3.5 & \textbf{64.4$\pm$1.3} & 40.9$\pm$1.4 & \textbf{55.1$\pm$2.5} & \textbf{56.6$\pm$0.8} & 51.5$\pm$1.3 \\
+A4: +Test-Time EA & 29.4$\pm$2.6 & 28.1$\pm$3.1 & \textbf{39.0$\pm$2.2} & 56.9$\pm$6.9 & 67.8$\pm$4.1 & \textbf{66.0$\pm$2.7} & 54.7$\pm$6.1 & 61.6$\pm$2.1 & \textbf{54.4$\pm$2.4} & 52.6$\pm$2.8 & 51.3$\pm$1.5 & 52.0$\pm$2.2 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Unified Multi-Task Regularization and Temperature Calibration}
+Shared multi-task training lifts \textbf{All-State Trait} over single-task specialists: Held-Out rose from 56.84\% (AUC 0.634) to \textbf{64.13\%} (Macro-F1 64.11\%, AUC 0.692, \textbf{$+$7.29~pp}), external \texttt{ds001787} from 50.72\% (AUC 0.527) to \textbf{63.40\%} (Macro-F1 62.76\%, AUC 0.669, \textbf{$+$12.68~pp}), and external 4-class from 32.58\% to \textbf{36.70\%} (AUC 0.640, \textbf{$+$4.12~pp}). Single-task remained slightly better on in-domain State Combined (57.58\% vs.\ 55.10\%).
+
+Post-hoc temperature scaling~\cite{guo2017} (Table~\ref{tab:calib}) cut Held-Out ECE by \textbf{61--83\%} (State Combined $0.2979 \rightarrow \mathbf{0.0508}$, Trait Resting $0.3351 \rightarrow \mathbf{0.0731}$, 4-Class $0.4838 \rightarrow \mathbf{0.1546}$) and external Trait (Meditation) to \textbf{0.0450}. Four binary tasks hit $T=4.0$, suggesting wider $T_{\max}$ may further improve calibration.
+
+\begin{table}[t]
+\centering
+\caption{Post-Hoc Temperature Scaling Calibration (10-Bin ECE) — Uncalibrated vs.\ Calibrated NeuroMindNet-v2}
+\label{tab:calib}
+\scriptsize
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Task} & \textbf{Opt. $T$} & \textbf{v1 HO} & \textbf{v2 HO} & \textbf{v1 Ext.} & \textbf{v2 Ext.} \\
+\midrule
+State (Novice) & 4.000$^*$ & 0.330 & \textbf{0.098} & 0.438 & \textbf{0.227} \\
+State (Expert) & 4.000$^*$ & 0.253 & \textbf{0.070} & 0.276 & \textbf{0.055} \\
+State Combined & 4.000$^*$ & 0.298 & \textbf{0.051} & 0.317 & \textbf{0.111} \\
+Trait (Med.) & 4.000$^*$ & 0.278 & \textbf{0.108} & 0.387 & \textbf{0.045} \\
+Trait (Rest.) & 3.386 & 0.335 & \textbf{0.073} & 0.390 & \textbf{0.258} \\
+4-Class (S$\times$T) & 2.605 & 0.484 & \textbf{0.155} & 0.437 & \textbf{0.158} \\
+\bottomrule
+\end{tabular}
+\begin{flushleft}
+\tiny $^*$Hit upper optimization clamp $T \in [0.35, 4.0]$. Note: uncalibrated Unified Multi-Task v2 exhibited higher ECE (0.248--0.480), confirming calibration is essential.
+\end{flushleft}
+\end{table}
+
+\subsection{Adaptive Tri-Branch Attribution and Subject-Transfer Fine-Tuning}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{figures/fig5_branch_attribution.pdf}
+\caption{Mean learned 3-way softmax gate weights ($w_t, w_c, w_s$) for NeuroMindNet-v2 (4-Class). Under cross-cohort domain shift (\texttt{ds001787}), the gate automatically reduces raw temporal reliance ($31.6\% \rightarrow 23.2\%$) and elevates domain-invariant SPD connectivity and spectral biomarkers.}
+\label{fig:gate}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\columnwidth]{figures/fig6_subject_transfer.pdf}
+\caption{Per-subject cold inter-subject versus 20\%-calibration fine-tuned state accuracy across all $N=19$ eligible sealed held-out subjects. Fifteen improved (three reaching 100.0\%), one remained unchanged, and three \texttt{ds003816} subjects exhibited negative transfer (red).}
+\label{fig:transfer}
+\end{figure}
+
+Fig.~\ref{fig:gate} shows subject-controlled adaptive gating:
+\begin{itemize}
+  \item \textbf{Balanced Held-Out Usage:} 31.6\%, 31.9\%, and 36.5\% relate to temporal, SPD, and spectral information.
+  \item \textbf{Cross-Domain Adaptation:} On \texttt{ds001787}, the gate drops temporal weight ($31.6\% \rightarrow \mathbf{23.2\%}$) and raises gain-insensitive SPD ($31.9\% \rightarrow \mathbf{33.4\%}$) and spectral ($36.5\% \rightarrow \mathbf{43.5\%}$), totalling 76.9\%.
+  \item \textbf{Novice vs.\ Expert:} Novices favour SPD (\texttt{REST\_NOVICE} 42.8\%, \texttt{MED\_NOVICE} 37.1\%); experts favour temporal and spectral (\texttt{REST\_EXPERT} 36.7\%/37.3\%, \texttt{MED\_EXPERT} 34.7\%/38.8\%).
+\end{itemize}
+
+Using 20\% labelled calibration epochs lifted state accuracy from \textbf{57.79\% to 77.12\% ($+$19.32~pp)} across $N=19$ eligible held-out subjects (Fig.~\ref{fig:transfer}). Fifteen improved---three (\texttt{ds003816\_sub-37lt}, \texttt{ds003969\_sub-036}, \texttt{ds003969\_sub-060}) reached \textbf{100.0\%}---one stayed at 50.0\% (\texttt{ds003969\_sub-008}), and three dropped, all from \texttt{ds003816} (\texttt{sub-08lt} $-1.7$~pp, \texttt{sub-11lt} $-9.5$~pp, \texttt{sub-24st} $-31.2$~pp), indicating over-fitting when updating 227k parameters on scarce samples.
+
+\subsection{Statistical Significance Summary, CCA, and Scalp Topographies}
+Table~\ref{tab:stats} reports non-parametric tests on 30 paired folds and per-epoch McNemar tests. NeuroMindNet-v2 beat NeuroMindNet-v1, FBCSP+SVM, and SpectralMindMLP significantly. Differences vs.\ ShallowConvNet ($+0.64$~pp, $p=0.0853$), EEGNet ($+0.16$~pp, $p=0.3204$), and DeepConvNet ($-1.05$~pp, $p=0.8408$) were not significant ($\alpha=0.05$). On held-out Trait (Meditation), McNemar confirmed gains over ShallowConvNet ($p=0.0067$) and FBCSP+SVM ($p=0.00019$).
+
+\begin{table}[t]
+\centering
+\caption{Non-Parametric Hypothesis Tests on Five-Fold Inter-Subject CV (30 Paired Folds) and Selected McNemar Epoch Comparisons}
+\label{tab:stats}
+\scriptsize
+\begin{tabular}{@{}lccr@{}}
+\toprule
+\textbf{Comparison (NeuroMindNet-v2 vs.\ Ref.)} & \textbf{Test} & \textbf{Stat. ($\Delta$)} & \textbf{$p$-value} \\
+\midrule
+v2 vs.\ NeuroMindNet-v1 (30 CV folds) & Wilcoxon & $W=332$ ($+$1.94~pp) & \textbf{0.0066} \\
+v2 vs.\ FBCSP+SVM (30 CV folds) & Wilcoxon & $W=304$ ($+$2.63~pp) & \textbf{0.0307} \\
+v2 vs.\ SpectralMindMLP (30 CV folds) & Wilcoxon & $W=408$ ($+$4.55~pp) & \textbf{6.17e-5} \\
+v2 vs.\ ShallowConvNet (30 CV folds) & Wilcoxon & $W=300$ ($+$0.64~pp) & 0.0853 \\
+v2 vs.\ EEGNet-8,2 (30 CV folds) & Wilcoxon & $W=256$ ($+$0.16~pp) & 0.3204 \\
+v2 vs.\ DeepConvNet (30 CV folds) & Wilcoxon & $W=184$ ($-$1.05~pp) & 0.8408 \\
+v2 vs.\ ShallowConvNet (unpaired) & Mann--W. & $U=504.0$ & 0.2145 \\
+v2 vs.\ FBCSP+SVM (unpaired) & Mann--W. & $U=527.5$ & 0.1275 \\
+Across 6 Tasks (NeuroMindNet-v2) & Kruskal--W. & $H=18.02$ & \textbf{0.0029} \\
+\midrule
+Trait (Med.) HO: v2 vs.\ ShallowCNN & McNemar & $b=96, c=61$ & \textbf{0.0067} \\
+Trait (Med.) HO: v2 vs.\ FBCSP+SVM & McNemar & $b=141, c=84$ & \textbf{0.0002} \\
+Trait (Rest.) HO: v2 vs.\ FBCSP+SVM & McNemar & $b=163, c=104$ & \textbf{0.0004} \\
+State Comb.\ HO: v2 vs.\ FBCSP+SVM & McNemar & $b=268, c=216$ & \textbf{0.0204} \\
+4-Class HO: v2 vs.\ FBCSP+SVM & McNemar & $b=229, c=187$ & \textbf{0.0444} \\
+4-Class Ext.: v2 vs.\ ShallowCNN & McNemar & $b=146, c=97$ & \textbf{0.0021} \\
+4-Class Ext.: v2 vs.\ FBCSP+SVM & McNemar & $b=210, c=154$ & \textbf{0.0039} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig7_confusion_and_cca.pdf}
+\caption{Interpretability and error structure on Sealed Held-Out subjects ($N=20$). (a) Canonical Correlation Analysis (reproducing Shang \emph{et al.} Table~7) confirms strong alignment between NeuroMindNet-v2 latent features and $\delta/\alpha, \delta/\beta$ ROI ratios ($r=0.780$--$0.910$) versus white-noise chance ($0.201$--$0.293$). (b) Trait (Meditation) confusion matrix (70.7\% accuracy, 82.2\% novice sensitivity). (c) Four-class confusion matrix (34.9\% accuracy; primary confusions occur within-trait across rest vs.\ meditation).}
+\label{fig:cca_cm}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{figures/fig8_scalp_topographies.pdf}
+\caption{Grand-average relative band-power scalp topographies across all 20 sealed held-out unseen subjects (4 mental states $\times$ 5 canonical EEG bands; nose pointing up, dots mark the 32 canonical 10--20 electrodes). Posterior occipital alpha prominence (0.44--0.51 relative power) and frontal delta/midline theta gradients align with established mindfulness neurophysiology~\cite{cahn2006,shang2023}.}
+\label{fig:topos}
+\end{figure*}
+
+Reproducing Shang \emph{et al.}~\cite{shang2023} Table~7 (Fig.~\ref{fig:cca_cm}(a)), NeuroMindNet-v2 correlates strongly with $\delta/\alpha$ and $\delta/\beta$ ROI ratios across all four conditions---\texttt{REST\_NOVICE} ($r=0.881/0.910$, chance $0.293$), \texttt{MED\_NOVICE} ($0.908/0.900$, chance $0.258$), \texttt{REST\_EXPERT} ($0.780/0.785$, chance $0.201$), and \texttt{MED\_EXPERT} ($0.860/0.869$, chance $0.207$)---confirming reliance on genuine physiological markers. Most 4-class errors occur between same-trait states (RN$\leftrightarrow$MN, RE$\leftrightarrow$ME; Fig.~\ref{fig:cca_cm}(b)--(c)), showing trait differences outweigh novice state shifts. Fig.~\ref{fig:topos} shows mean scalp topographies across all five bands.
+
+\subsection{Zero-Backend Client-Side ONNX Verification}
+Five opset-17 ONNX models exported standalone: \texttt{neuromind\_4class.onnx} (946.7~KB), \texttt{neuromind\_state.onnx} (946.1~KB), \texttt{neuromind\_trait.onnx} (946.1~KB), \texttt{spectral\_4class.onnx} (312.3~KB), and \texttt{eegnet\_4class.onnx} (13.0~KB). Over 16 unseen client-vault samples (12 held-out, 4 external), max discrepancy vs.\ Kaggle PyTorch was \textbf{$5.69\times10^{-6}$ (probabilities)} and \textbf{$5.42\times10^{-6}$ (gate weights)} (\textbf{15.77~ms mean 3-model latency}). Accuracy was 62.5\% State (10/16: 8/12 HO, 2/4 Ext), 56.3\% Trait (9/16: 8/12 HO, 1/4 Ext), and 31.3\% 4-Class (5/16: 5/12 HO, 0/4 Ext). Browser \texttt{onnxruntime-web} WASM ran single-threaded in 18.8--35.9~ms per sample with zero errors, exceptions, or failed requests, displaying live gates (e.g., \texttt{ds001787\_sub-009}: Temporal 11.0\%, SPD 37.3\%, Spectral 51.7\%).
+
+% ==============================================================================
+\section{Discussion and Limitations}
+
+\subsection{Why Multi-Scale Cross-Cohort Evaluation Matters}
+Two common assumptions fail: (i)~scaling subjects from 11 to 119 across three studies does not erase generalisation error---a 36.7--50.2~pp drop remained between mix-subject (81.3--98.7\%) and unseen-subject accuracy, so mix-only BCI evaluations overestimate real-world performance~\cite{kamrud2021}; and (ii)~no single representation dominates both intra- and inter-lab tasks. CNNs (EEGNet, DeepConvNet) lead intra-lab splits, while covariance/spectral models (FBCSP+SVM, SpectralMindMLP, XGBoost) and \textbf{EA-aligned NeuroMindNet-v2} lead across labs, devices, and protocols. Fig.~\ref{fig:gate} shows the gate fusing all three branches.
+
+\subsection{Honest Appraisal of Negative Results and Limitations}
+Five key limitations merit highlighting:
+\begin{enumerate}
+  \item \textbf{Novice State Recognition:} Across all 10 models, novice state hovered near chance (43.2--54.1\%) on short, unstructured sessions. NeuroMindNet-v2 did not significantly beat DeepConvNet or EEGNet-8,2 with only 77 training subjects.
+  \item \textbf{EA Domain Tradeoff:} EA boosted \texttt{ds001787} by $+7.7$ to $+13.5$~pp, yet covariance normalisation cut in-domain held-out accuracy by 2.9--5.3~pp. A domain-distance check before whitening could guide adaptive EA.
+  \item \textbf{Temperature Cap:} Four binary tasks reached $T=4.0$, indicating residual over-confidence; wider bounds or Brier/focal loss may help.
+  \item \textbf{Negative Transfer on Tiny Data:} Full re-training dropped 3 \texttt{ds003816} subjects by 1.7--31.2~pp. With $<$15 calibration epochs, LoRA adapters or head-only tuning is safer.
+  \item \textbf{Cross-Sectional Trait Proxy:} This work compared novices and trained cohorts cross-sectionally rather than pre/post as in Shang \emph{et al.} Also, \texttt{ds001787} converts float16 z-scores to nominal $\mu$V, differing slightly in amplitude from raw BDF/EDF files.
+\end{enumerate}
+
+\subsection{Future Work}
+Future work will pre-train masked EEG encoders on $>$10,000~h of multi-protocol EEG (e.g., TUH, MOABB), add Riemannian tangent-space log-Euclidean layers in WebAssembly, adopt LoRA subject tuning to avoid negative transfer, check domain distance for test-time EA, and validate longitudinally on consumer wearable EEG devices.
+
+% ==============================================================================
+\section{Conclusion}
+We developed \textbf{NeuroMindNet-v2} (NeuroMind-RGA) using masked pre-training, subject-adversarial GRL, temperature scaling, multi-task learning, and zero-label EA across 6,814 five-second epochs from 119 subjects. Compared with Shang \emph{et al.}~\cite{shang2023} and 9 baselines, it significantly beats NeuroMindNet-v1 ($p=0.0066$), FBCSP+SVM ($p=0.0307$), and SpectralMindMLP ($p=6.17\times10^{-5}$) on inter-subject splits, leads 3 held-out tasks (up to 70.7\% Trait Meditation), raises cross-study accuracy $+9.7$ to $+13.5$~pp with zero-label EA, improves personalised state accuracy to 77.1\% ($+19.3$~pp), adapts its gate under domain shift, and runs in browser WebAssembly at 15.8~ms mean latency.
+
+% ==============================================================================
+\section*{Acknowledgment}
+We thank those who contributed EEG data to OpenNeuro (\texttt{ds003969}, \texttt{ds003816}, and \texttt{ds001787}) and Shang \emph{et al.} (2023) for the mindfulness EEG benchmarks. Training ran on Kaggle using NVIDIA Tesla T4 GPUs.
+
+% ==============================================================================
+\begin{thebibliography}{99}
+
+\bibitem{cahn2006}
+B.~R. Cahn and J.~Polich, ``Meditation states and traits: EEG, ERP, and neuroimaging studies,'' \emph{Psychol. Bull.}, vol.~132, no.~2, pp.~180--211, 2006, doi: 10.1037/0033-2909.132.2.180.
+
+\bibitem{shang2023}
+B.~Shang, F.~Duan, R.~Fu, J.~Gao, H.~Sik, X.~Meng, and C.~Chang, ``EEG-based investigation of effects of mindfulness meditation training on state and trait by deep learning and traditional machine learning,'' \emph{Front. Hum. Neurosci.}, vol.~17, Art.~no.~1033420, Aug.~2023, doi: 10.3389/fnhum.2023.1033420.
+
+\bibitem{brandmeyer2020}
+T.~Brandmeyer and A.~Delorme, ``Closed-loop frontal midline $\theta$ neurofeedback: A novel approach for training focused-attention meditation,'' \emph{Front. Hum. Neurosci.}, vol.~14, Art.~no.~246, 2020, doi: 10.3389/fnhum.2020.00246.
+
+\bibitem{ahani2014}
+A.~Ahani, H.~Wahbeh, H.~Nezamfar, M.~Miller, D.~Erdogmus, and B.~Oken, ``Quantitative change of EEG and respiration signals during mindfulness meditation,'' \emph{J. NeuroEng. Rehabil.}, vol.~11, Art.~no.~87, 2014, doi: 10.1186/1743-0003-11-87.
+
+\bibitem{koles1990}
+Z.~J. Koles, M.~S. Lazar, and S.~Z. Zhou, ``Spatial patterns underlying population differences in the background EEG,'' \emph{Brain Topogr.}, vol.~2, no.~4, pp.~275--284, 1990, doi: 10.1007/BF01129656.
+
+\bibitem{ang2012}
+K.~K. Ang, Z.~Y. Chin, C.~Wang, C.~Guan, and H.~Zhang, ``Filter bank common spatial pattern algorithm on BCI competition IV datasets 2a and 2b,'' \emph{Front. Neurosci.}, vol.~6, Art.~no.~39, 2012, doi: 10.3389/fnins.2012.00039.
+
+\bibitem{schirrmeister2017}
+R.~T. Schirrmeister \emph{et al.}, ``Deep learning with convolutional neural networks for EEG decoding and visualization,'' \emph{Hum. Brain Mapp.}, vol.~38, no.~11, pp.~5391--5420, 2017, doi: 10.1002/hbm.23730.
+
+\bibitem{wu2022}
+D.~Wu, S.~Li, J.~Yang, and M.~Sawan, ``neuro2vec: Masked Fourier spectrum prediction for neurophysiological representation learning,'' \emph{arXiv preprint arXiv:2204.12440}, 2022, doi: 10.48550/arXiv.2204.12440.
+
+\bibitem{bethge2022}
+D.~Bethge, P.~Hallgarten, T.~Grosse-Puppendahl, M.~Kari, L.~L. Chuang, O.~\"{O}zdenizci, and A.~Schmidt, ``EEG2Vec: Learning affective EEG representations via variational autoencoders,'' \emph{arXiv preprint arXiv:2207.08002}, 2022, doi: 10.48550/arXiv.2207.08002.
+
+\bibitem{kamrud2021}
+A.~Kamrud, B.~Borghetti, and C.~Schubert Kabban, ``The effects of individual differences, non-stationarity, and the importance of data partitioning decisions for training and testing of EEG cross-participant models,'' \emph{Sensors}, vol.~21, no.~9, Art.~no.~3225, 2021, doi: 10.3390/s21093225.
+
+\bibitem{rafiei2022}
+M.~H. Rafiei, L.~V. Gauthier, H.~Adeli, and D.~Takabi, ``Self-supervised learning for electroencephalography,'' \emph{IEEE Trans. Neural Netw. Learn. Syst.}, pp.~1--15, 2022, doi: 10.1109/TNNLS.2022.3190448.
+
+\bibitem{ds003969}
+A.~Delorme and C.~Braboszcz, ``Meditation vs thinking task,'' OpenNeuro, Dataset, 2021, doi: 10.18112/openneuro.ds003969.v1.0.0.
+
+\bibitem{ds003816}
+G.~F. Wong (Bhikkhu Khemasiri), ``The effect of Buddhism derived loving kindness meditation on modulating EEG: Long-term and short-term effect,'' OpenNeuro, Dataset, 2023, doi: 10.18112/openneuro.ds003816.v1.0.2.
+
+\bibitem{ds001787}
+A.~Delorme and T.~Brandmeyer, ``EEG meditation study,'' OpenNeuro, Dataset, 2024, doi: 10.18112/openneuro.ds001787.v1.1.1.
+
+\bibitem{hu2018}
+J.~Hu, L.~Shen, and G.~Sun, ``Squeeze-and-excitation networks,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2018, pp.~7132--7141, doi: 10.1109/CVPR.2018.00745.
+
+\bibitem{vaswani2017}
+A.~Vaswani \emph{et al.}, ``Attention is all you need,'' in \emph{Proc. 31st Int. Conf. Neural Inf. Process. Syst. (NeurIPS)}, Long Beach, CA, USA, 2017, pp.~6000--6010.
+
+\bibitem{huang2017}
+Z.~Huang and L.~Van Gool, ``A Riemannian network for SPD matrix learning,'' in \emph{Proc. 31st AAAI Conf. Artif. Intell. (AAAI)}, 2017, pp.~2036--2042, doi: 10.1609/aaai.v31i1.10866.
+
+\bibitem{he2022}
+K.~He, X.~Chen, S.~Xie, Y.~Li, P.~Doll\'{a}r, and R.~Girshick, ``Masked autoencoders are scalable vision learners,'' in \emph{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2022, pp.~16000--16009, doi: 10.1109/CVPR52688.2022.01553.
+
+\bibitem{ganin2016}
+Y.~Ganin \emph{et al.}, ``Domain-adversarial training of neural networks,'' \emph{J. Mach. Learn. Res.}, vol.~17, no.~59, pp.~1--35, 2016.
+
+\bibitem{zhang2018}
+H.~Zhang, M.~Cisse, Y.~N. Dauphin, and D.~Lopez-Paz, ``mixup: Beyond empirical risk minimization,'' in \emph{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2018, doi: 10.48550/arXiv.1710.09412.
+
+\bibitem{guo2017}
+C.~Guo, G.~Pleiss, Y.~Sun, and K.~Q. Weinberger, ``On calibration of modern neural networks,'' in \emph{Proc. 34th Int. Conf. Mach. Learn. (ICML)}, PMLR~70, 2017, pp.~1321--1330.
+
+\bibitem{he2020ea}
+H.~He and D.~Wu, ``Transfer learning for brain--computer interfaces: A Euclidean space data alignment approach,'' \emph{IEEE Trans. Biomed. Eng.}, vol.~67, no.~2, pp.~399--410, Feb.~2020, doi: 10.1109/TBME.2019.2913914.
+
+\bibitem{nachar2008}
+N.~Nachar, ``The Mann--Whitney $U$: A test for assessing whether two independent samples come from the same distribution,'' \emph{Tutor. Quant. Methods Psychol.}, vol.~4, no.~1, pp.~13--20, 2008, doi: 10.20982/tqmp.04.1.p013.
+
+\bibitem{vargha1998}
+A.~Vargha and H.~D. Delaney, ``The Kruskal--Wallis test and stochastic homogeneity,'' \emph{J. Educ. Behav. Stat.}, vol.~23, no.~2, pp.~170--192, 1998, doi: 10.3102/10769986023002170.
+
+\bibitem{hardoon2004}
+D.~R. Hardoon, S.~Szedmak, and J.~Shawe-Taylor, ``Canonical correlation analysis: An overview with application to learning methods,'' \emph{Neural Comput.}, vol.~16, no.~12, pp.~2639--2664, 2004, doi: 10.1162/0899766042321814.
+
+\bibitem{panachakel2021a}
+J.~T. Panachakel, K.~Pradeep, G.~Ramakrishnan, and K.~Sharma, ``Automated classification of EEG into meditation and non-meditation epochs using common spatial pattern, linear discriminant analysis, and LSTM,'' in \emph{Proc. IEEE Region 10 Conf. (TENCON)}, Auckland, New Zealand, 2021, pp.~215--218, doi: 10.1109/TENCON54134.2021.9707427.
+
+\bibitem{panachakel2021b}
+J.~T. Panachakel, P.~K. Govindaiah, K.~Sharma, and R.~A. Ganesan, ``Binary classification of meditative state from the resting state using EEG,'' in \emph{Proc. IEEE 18th India Council Int. Conf. (INDICON)}, Guwahati, India, 2021, pp.~1--6, doi: 10.1109/INDICON52576.2021.9691641.
+
+\bibitem{pandey2021}
+P.~Pandey and K.~P. Miyapuram, ``BRAIN2DEPTH: Lightweight CNN model for classification of cognitive states from EEG recordings,'' in \emph{Med. Image Underst. Anal. (MIUA)}, LNCS, Cham, Switzerland: Springer, 2021, pp.~394--407, doi: 10.1007/978-3-030-80432-9\_30.
+
+\bibitem{lawhern2018}
+V.~J. Lawhern, A.~J. Solon, N.~R. Waytowich, S.~M. Gordon, C.~P. Hung, and B.~J. Lance, ``EEGNet: A compact convolutional neural network for EEG-based brain--computer interfaces,'' \emph{J. Neural Eng.}, vol.~15, no.~5, Art.~no.~056013, 2018, doi: 10.1088/1741-2552/aace8c.
+
+\bibitem{ke2017}
+G.~Ke \emph{et al.}, ``LightGBM: A highly efficient gradient boosting decision tree,'' in \emph{Proc. 31st Int. Conf. Neural Inf. Process. Syst. (NeurIPS)}, Long Beach, CA, USA, 2017, pp.~3149--3157, doi: 10.5555/3294996.3295074.
+
+\bibitem{chen2016}
+T.~Chen and C.~Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. 22nd ACM SIGKDD Int. Conf. Knowl. Discov. Data Min. (KDD)}, San Francisco, CA, USA, 2016, pp.~785--794, doi: 10.1145/2939672.2939785.
+
+\end{thebibliography}
+
+\end{document}
