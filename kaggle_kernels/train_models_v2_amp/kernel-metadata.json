@@ -1,0 +1,16 @@
+{
+  "id": "bishalwdhury/neuromind-eeg-v2-rga-amp",
+  "title": "neuromind eeg v2 rga amp",
+  "code_file": "train_v2_amp.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "false",
+  "dataset_sources": [
+    "bishalwdhury/neuromind-eeg-preprocessed"
+  ],
+  "competition_sources": [],
+  "kernel_sources": []
+}

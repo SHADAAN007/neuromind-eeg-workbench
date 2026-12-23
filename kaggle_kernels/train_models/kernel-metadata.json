@@ -1,0 +1,17 @@
+{
+  "id": "bishalchowdhury01/neuromind-eeg-ml-and-dl-training",
+  "title": "NeuroMind EEG ML and DL Training",
+  "code_file": "train_all_models.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "false",
+  "enable_tpu": "false",
+  "enable_internet": "false",
+  "dataset_sources": [
+    "bishalchowdhury01/neuromind-eeg-preprocessed"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
