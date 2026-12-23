@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, BarChart3, BookOpen, Download, FileUp, Play, SlidersHorizontal, Upload } from 'lucide-react';
 import {
   BAND_ORDER,
@@ -7,8 +7,10 @@ import {
   parseEegInputText,
   synthesizeWaveformFromBands,
 } from './lib/eegDsp';
-import { InferenceResult, ModelConfig, onnxEngine } from './lib/onnxInference';
+import { InferenceResult, ModelConfig, SensitivityItem, onnxEngine } from './lib/onnxInference';
+import { BIOMARKER_PLAIN_ENGLISH, buildSpectralFeatureGroups } from './lib/explainAi';
 import { EegOscilloscope } from './components/EegOscilloscope';
+import { ExplainableAiPanel } from './components/ExplainableAiPanel';
 import { ScalpTopography } from './components/ScalpTopography';
 import { BenchmarkData, ResearchBenchmarkView } from './components/ResearchBenchmarkView';
 import { MethodologyView } from './components/MethodologyView';
@@ -76,7 +78,43 @@ export function App() {
   }>({ title: 'Loading EEG sample...', subtitle: '' });
 
   const [inference, setInference] = useState<InferenceResult | null>(null);
+  const [sensitivity, setSensitivity] = useState<SensitivityItem[] | null>(null);
+  const [isSensitivityLoading, setIsSensitivityLoading] = useState<boolean>(false);
   const [isRunning, setIsRunning] = useState<boolean>(false);
+  const sensReqIdRef = useRef<number>(0);
+
+  const spectralGroups = useMemo(
+    () => (config ? buildSpectralFeatureGroups(config.feature_names) : []),
+    [config]
+  );
+
+  // Run real client-side occlusion sensitivity whenever a new inference completes
+  useEffect(() => {
+    if (!inference || !config || activeFeatures.length !== 88 || spectralGroups.length === 0) {
+      setSensitivity(null);
+      setIsSensitivityLoading(false);
+      return;
+    }
+    const reqId = ++sensReqIdRef.current;
+    setIsSensitivityLoading(true);
+    onnxEngine
+      .computeSpectralSensitivity(activeFeatures, inference.pred4Class, spectralGroups)
+      .then((items) => {
+        if (sensReqIdRef.current === reqId) {
+          setSensitivity(items);
+        }
+      })
+      .catch(() => {
+        if (sensReqIdRef.current === reqId) {
+          setSensitivity(null);
+        }
+      })
+      .finally(() => {
+        if (sensReqIdRef.current === reqId) {
+          setIsSensitivityLoading(false);
+        }
+      });
+  }, [inference, activeFeatures, config, spectralGroups]);
 
   // Load config, vault, benchmarks, and warm up ONNX Runtime Web
   useEffect(() => {
@@ -742,6 +780,18 @@ export function App() {
                   )}
                 </section>
 
+                {/* Plain-English Explainable AI Summary */}
+                {inference && config && activeFeatures.length === 88 && (
+                  <ExplainableAiPanel
+                    config={config}
+                    features88={activeFeatures}
+                    inference={inference}
+                    true4Class={activeMeta.true4Class}
+                    sensitivity={sensitivity}
+                    isSensitivityLoading={isSensitivityLoading}
+                  />
+                )}
+
                 {/* EEG Oscilloscope */}
                 {activeSignal.length > 0 && <EegOscilloscope signal={activeSignal} />}
 
@@ -775,9 +825,16 @@ export function App() {
                     </div>
                     <div className="divide-y divide-[var(--line)] text-xs">
                       {keyBiomarkers.map((row) => (
-                        <div key={row.label} className="flex items-center justify-between py-1.5">
-                          <span className="text-[var(--ink-muted)]">{row.label}</span>
-                          <span className="font-mono-num font-medium text-[var(--ink)]">{row.value}</span>
+                        <div key={row.label} className="py-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[var(--ink)]">{row.label}</span>
+                            <span className="font-mono-num font-medium text-[var(--ink)]">{row.value}</span>
+                          </div>
+                          {BIOMARKER_PLAIN_ENGLISH[row.label] && (
+                            <div className="mt-0.5 text-[10px] text-[var(--ink-muted)]">
+                              {BIOMARKER_PLAIN_ENGLISH[row.label]}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>

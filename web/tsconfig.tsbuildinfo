@@ -1,1 +1,0 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/components/eegoscilloscope.tsx","./src/components/methodologyview.tsx","./src/components/researchbenchmarkview.tsx","./src/components/scalptopography.tsx","./src/lib/eegdsp.ts","./src/lib/onnxinference.ts"],"version":"5.8.3"}

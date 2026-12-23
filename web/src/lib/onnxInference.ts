@@ -26,6 +26,19 @@ export interface BranchWeights {
   spectral: number;
 }
 
+export interface SensitivityItem {
+  groupId: string;
+  label: string;
+  deltaProb: number; // baselineProb - ablatedProb (positive = pushed prediction UP)
+  ablatedProb: number;
+}
+
+export interface SpectralFeatureGroupDef {
+  id: string;
+  label: string;
+  indices: number[];
+}
+
 export interface InferenceResult {
   probs4Class: number[];
   pred4Class: number;
@@ -164,6 +177,45 @@ class OnnxEngine {
         latencyMs: performance.now() - t0,
         engineMode: 'spectral-mlp' as const,
       };
+    });
+  }
+
+  /**
+   * Real client-side occlusion sensitivity on the SpectralMindMLP ONNX model.
+   * Replaces each human-interpretable feature group with the dataset mean (z = 0)
+   * and measures how much the predicted class probability changes.
+   */
+  async computeSpectralSensitivity(
+    rawFeatures88: number[],
+    targetClassIdx: number,
+    groups: SpectralFeatureGroupDef[]
+  ): Promise<SensitivityItem[]> {
+    return this.enqueue(async () => {
+      await this.init();
+      const baseArr = this.standardizeFeatures(rawFeatures88);
+      const baseTensor = new ort.Tensor('float32', baseArr, [1, N_FEAT]);
+      const baseRes = await this.sessSpectral!.run({ spectral_features: baseTensor });
+      const baseProbs = softmax(Array.from(baseRes.logits.data as Float32Array));
+      const baseProb = baseProbs[targetClassIdx] ?? 0;
+
+      const items: SensitivityItem[] = [];
+      for (const group of groups) {
+        const perturbed = new Float32Array(baseArr);
+        for (const idx of group.indices) {
+          if (idx >= 0 && idx < N_FEAT) perturbed[idx] = 0; // z = 0 == dataset mean
+        }
+        const tensor = new ort.Tensor('float32', perturbed, [1, N_FEAT]);
+        const res = await this.sessSpectral!.run({ spectral_features: tensor });
+        const probs = softmax(Array.from(res.logits.data as Float32Array));
+        const ablatedProb = probs[targetClassIdx] ?? 0;
+        items.push({
+          groupId: group.id,
+          label: group.label,
+          deltaProb: baseProb - ablatedProb,
+          ablatedProb,
+        });
+      }
+      return items;
     });
   }
 }
